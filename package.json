@@ -2,13 +2,14 @@
   "name": "product-decider",
   "version": "0.1.0",
   "private": true,
-  "description": "Single-user Slack bot that represents a person's product judgment",
+  "description": "Jean — personal Slack product-decider bot",
   "type": "module",
   "scripts": {
     "build": "tsc",
     "bot": "tsx src/cli/bot.ts",
     "backfill": "tsx src/cli/backfill.ts",
     "memory:import": "tsx src/cli/memory-import.ts",
+    "feedback:list": "tsx src/cli/feedback-list.ts",
     "typecheck": "tsc --noEmit"
   },
   "engines": {

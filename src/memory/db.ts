@@ -596,6 +596,18 @@ export function createFeedbackEvent(input: {
   return mapFeedbackEvent(row);
 }
 
+export function listFeedbackEvents(limit = 50): FeedbackEvent[] {
+  const rows = getDb()
+    .prepare(
+      `SELECT * FROM feedback_events
+       ORDER BY created_at DESC
+       LIMIT ?`,
+    )
+    .all(limit) as Record<string, unknown>[];
+
+  return rows.map(mapFeedbackEvent);
+}
+
 export function countMemories(): number {
   const row = getDb().prepare(`SELECT COUNT(*) AS c FROM memories`).get() as {
     c: number;
