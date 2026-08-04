@@ -1,0 +1,342 @@
+import Database from "better-sqlite3";
+import fs from "node:fs";
+import path from "node:path";
+import { config } from "../config.js";
+import type {
+  DecisionRun,
+  Memory,
+  MemoryKind,
+  MemorySource,
+  RawMessage,
+} from "./types.js";
+
+let dbInstance: Database.Database | null = null;
+
+export function getDb(databasePath = config.databasePath): Database.Database {
+  if (dbInstance) return dbInstance;
+
+  const dir = path.dirname(databasePath);
+  fs.mkdirSync(dir, { recursive: true });
+
+  const db = new Database(databasePath);
+  db.pragma("journal_mode = WAL");
+  db.pragma("foreign_keys = ON");
+  migrate(db);
+  dbInstance = db;
+  return db;
+}
+
+function migrate(db: Database.Database): void {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS memories (
+      id TEXT PRIMARY KEY,
+      source TEXT NOT NULL CHECK (source IN ('slack', 'markdown', 'feedback')),
+      kind TEXT NOT NULL CHECK (kind IN ('opinion', 'principle', 'style', 'fact')),
+      content TEXT NOT NULL,
+      context TEXT,
+      confidence REAL NOT NULL DEFAULT 0.7,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS raw_messages (
+      id TEXT PRIMARY KEY,
+      channel_id TEXT NOT NULL,
+      ts TEXT NOT NULL,
+      thread_ts TEXT,
+      user_id TEXT NOT NULL,
+      text TEXT NOT NULL,
+      permalink TEXT,
+      created_at TEXT NOT NULL,
+      UNIQUE (channel_id, ts)
+    );
+
+    CREATE TABLE IF NOT EXISTS decision_runs (
+      id TEXT PRIMARY KEY,
+      quiet_channel_id TEXT NOT NULL,
+      quiet_message_ts TEXT NOT NULL,
+      target_permalink TEXT NOT NULL,
+      target_channel_id TEXT,
+      target_thread_ts TEXT,
+      prompt_snapshot TEXT NOT NULL,
+      model_output TEXT NOT NULL,
+      actual_response TEXT,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(
+      content,
+      kind,
+      context,
+      content='memories',
+      content_rowid='rowid'
+    );
+
+    CREATE TRIGGER IF NOT EXISTS memories_ai AFTER INSERT ON memories BEGIN
+      INSERT INTO memories_fts(rowid, content, kind, context)
+      VALUES (new.rowid, new.content, new.kind, coalesce(new.context, ''));
+    END;
+
+    CREATE TRIGGER IF NOT EXISTS memories_ad AFTER DELETE ON memories BEGIN
+      INSERT INTO memories_fts(memories_fts, rowid, content, kind, context)
+      VALUES ('delete', old.rowid, old.content, old.kind, coalesce(old.context, ''));
+    END;
+
+    CREATE TRIGGER IF NOT EXISTS memories_au AFTER UPDATE ON memories BEGIN
+      INSERT INTO memories_fts(memories_fts, rowid, content, kind, context)
+      VALUES ('delete', old.rowid, old.content, old.kind, coalesce(old.context, ''));
+      INSERT INTO memories_fts(rowid, content, kind, context)
+      VALUES (new.rowid, new.content, new.kind, coalesce(new.context, ''));
+    END;
+  `);
+}
+
+function nowIso(): string {
+  return new Date().toISOString();
+}
+
+function newId(prefix: string): string {
+  return `${prefix}_${crypto.randomUUID()}`;
+}
+
+function mapMemory(row: Record<string, unknown>): Memory {
+  return {
+    id: String(row.id),
+    source: row.source as MemorySource,
+    kind: row.kind as MemoryKind,
+    content: String(row.content),
+    context: row.context == null ? null : String(row.context),
+    confidence: Number(row.confidence),
+    createdAt: String(row.created_at),
+    updatedAt: String(row.updated_at),
+  };
+}
+
+export function upsertMemory(input: {
+  id?: string;
+  source: MemorySource;
+  kind: MemoryKind;
+  content: string;
+  context?: string | null;
+  confidence?: number;
+}): Memory {
+  const db = getDb();
+  const timestamp = nowIso();
+  const id = input.id ?? newId("mem");
+  const confidence = input.confidence ?? 0.7;
+  const context = input.context ?? null;
+
+  const existing = db
+    .prepare(
+      `SELECT id FROM memories
+       WHERE source = ? AND kind = ? AND content = ? AND ifnull(context, '') = ifnull(?, '')`,
+    )
+    .get(input.source, input.kind, input.content, context) as
+    | { id: string }
+    | undefined;
+
+  if (existing) {
+    db.prepare(
+      `UPDATE memories
+       SET confidence = ?, updated_at = ?
+       WHERE id = ?`,
+    ).run(confidence, timestamp, existing.id);
+    return getMemory(existing.id)!;
+  }
+
+  db.prepare(
+    `INSERT INTO memories (id, source, kind, content, context, confidence, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+  ).run(
+    id,
+    input.source,
+    input.kind,
+    input.content,
+    context,
+    confidence,
+    timestamp,
+    timestamp,
+  );
+
+  return getMemory(id)!;
+}
+
+export function getMemory(id: string): Memory | null {
+  const row = getDb().prepare(`SELECT * FROM memories WHERE id = ?`).get(id) as
+    | Record<string, unknown>
+    | undefined;
+  return row ? mapMemory(row) : null;
+}
+
+export function listMemories(limit = 500): Memory[] {
+  const rows = getDb()
+    .prepare(
+      `SELECT * FROM memories
+       ORDER BY confidence DESC, updated_at DESC
+       LIMIT ?`,
+    )
+    .all(limit) as Record<string, unknown>[];
+  return rows.map(mapMemory);
+}
+
+export function searchMemories(query: string, limit = 12): Memory[] {
+  const db = getDb();
+  const terms = query
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}\s]/gu, " ")
+    .split(/\s+/)
+    .filter((term) => term.length > 2)
+    .slice(0, 12);
+
+  if (terms.length === 0) {
+    return listMemories(limit);
+  }
+
+  const matchQuery = terms.map((term) => `"${term.replace(/"/g, "")}"*`).join(" OR ");
+
+  try {
+    const rows = db
+      .prepare(
+        `SELECT m.*
+         FROM memories_fts f
+         JOIN memories m ON m.rowid = f.rowid
+         WHERE memories_fts MATCH ?
+         ORDER BY bm25(memories_fts), m.confidence DESC
+         LIMIT ?`,
+      )
+      .all(matchQuery, limit) as Record<string, unknown>[];
+    if (rows.length > 0) return rows.map(mapMemory);
+  } catch {
+    // Fall through to LIKE search if FTS query is invalid.
+  }
+
+  const like = `%${terms[0]}%`;
+  const rows = db
+    .prepare(
+      `SELECT * FROM memories
+       WHERE lower(content) LIKE ? OR lower(ifnull(context, '')) LIKE ?
+       ORDER BY confidence DESC, updated_at DESC
+       LIMIT ?`,
+    )
+    .all(like, like, limit) as Record<string, unknown>[];
+  return rows.map(mapMemory);
+}
+
+export function upsertRawMessage(input: {
+  channelId: string;
+  ts: string;
+  threadTs?: string | null;
+  userId: string;
+  text: string;
+  permalink?: string | null;
+}): RawMessage {
+  const db = getDb();
+  const id = `${input.channelId}:${input.ts}`;
+  const createdAt = nowIso();
+
+  db.prepare(
+    `INSERT INTO raw_messages (id, channel_id, ts, thread_ts, user_id, text, permalink, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(channel_id, ts) DO UPDATE SET
+       thread_ts = excluded.thread_ts,
+       text = excluded.text,
+       permalink = excluded.permalink`,
+  ).run(
+    id,
+    input.channelId,
+    input.ts,
+    input.threadTs ?? null,
+    input.userId,
+    input.text,
+    input.permalink ?? null,
+    createdAt,
+  );
+
+  const row = db.prepare(`SELECT * FROM raw_messages WHERE id = ?`).get(id) as Record<
+    string,
+    unknown
+  >;
+  return {
+    id: String(row.id),
+    channelId: String(row.channel_id),
+    ts: String(row.ts),
+    threadTs: row.thread_ts == null ? null : String(row.thread_ts),
+    userId: String(row.user_id),
+    text: String(row.text),
+    permalink: row.permalink == null ? null : String(row.permalink),
+    createdAt: String(row.created_at),
+  };
+}
+
+export function listRawMessages(limit = 5000): RawMessage[] {
+  const rows = getDb()
+    .prepare(
+      `SELECT * FROM raw_messages
+       ORDER BY ts DESC
+       LIMIT ?`,
+    )
+    .all(limit) as Record<string, unknown>[];
+
+  return rows.map((row) => ({
+    id: String(row.id),
+    channelId: String(row.channel_id),
+    ts: String(row.ts),
+    threadTs: row.thread_ts == null ? null : String(row.thread_ts),
+    userId: String(row.user_id),
+    text: String(row.text),
+    permalink: row.permalink == null ? null : String(row.permalink),
+    createdAt: String(row.created_at),
+  }));
+}
+
+export function createDecisionRun(input: {
+  quietChannelId: string;
+  quietMessageTs: string;
+  targetPermalink: string;
+  targetChannelId?: string | null;
+  targetThreadTs?: string | null;
+  promptSnapshot: string;
+  modelOutput: string;
+}): DecisionRun {
+  const db = getDb();
+  const id = newId("run");
+  const createdAt = nowIso();
+
+  db.prepare(
+    `INSERT INTO decision_runs (
+      id, quiet_channel_id, quiet_message_ts, target_permalink,
+      target_channel_id, target_thread_ts, prompt_snapshot, model_output,
+      actual_response, created_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)`,
+  ).run(
+    id,
+    input.quietChannelId,
+    input.quietMessageTs,
+    input.targetPermalink,
+    input.targetChannelId ?? null,
+    input.targetThreadTs ?? null,
+    input.promptSnapshot,
+    input.modelOutput,
+    createdAt,
+  );
+
+  return {
+    id,
+    quietChannelId: input.quietChannelId,
+    quietMessageTs: input.quietMessageTs,
+    targetPermalink: input.targetPermalink,
+    targetChannelId: input.targetChannelId ?? null,
+    targetThreadTs: input.targetThreadTs ?? null,
+    promptSnapshot: input.promptSnapshot,
+    modelOutput: input.modelOutput,
+    actualResponse: null,
+    createdAt,
+  };
+}
+
+export function countMemories(): number {
+  const row = getDb().prepare(`SELECT COUNT(*) AS c FROM memories`).get() as {
+    c: number;
+  };
+  return row.c;
+}
