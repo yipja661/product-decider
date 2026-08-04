@@ -74,7 +74,7 @@ export function createBotApp(): App {
           await client.chat.postMessage({
             channel: event.channel,
             thread_ts: event.thread_ts,
-            text: `Feedback captured for _run: ${run.id}_. It will be applied to memory in a future learning session.`,
+            text: `Jean captured feedback for _run: ${run.id}_. It will be applied to memory in a future learning session.`,
           });
           return;
         }
@@ -133,6 +133,6 @@ export async function startBot(): Promise<void> {
   const port = Number(process.env.PORT ?? 3000);
   await app.start(port);
   console.log(
-    `Product decider bot running (Socket Mode). Quiet channel: ${config.quietChannelId}`,
+    `Jean (product-decider) running (Socket Mode). Quiet channel: ${config.quietChannelId}`,
   );
 }
