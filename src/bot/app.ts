@@ -99,6 +99,20 @@ export function createBotApp(): App {
         unfurl_links: false,
         unfurl_media: false,
       });
+
+      if (result.decision.ticketThisIssue) {
+        if (config.linearSlackUserId) {
+          await client.chat.postMessage({
+            channel: event.channel,
+            thread_ts: replyTs,
+            text: `<@${config.linearSlackUserId}> ticket this issue under Go -> Context Graph`,
+          });
+        } else {
+          logger.warn(
+            `Decision run ${result.runId} requested a Linear handoff, but LINEAR_SLACK_USER_ID is not configured`,
+          );
+        }
+      }
     } catch (error) {
       logger.error(error);
       const message =

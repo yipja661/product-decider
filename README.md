@@ -1,6 +1,6 @@
 # product-decider
 
-Single-user Slack bot that represents **one person**. It bootstraps memory from Slack backfill + markdown imports, then gives on-demand decision feedback when `@mentioned` in a quiet channel with a thread link.
+Jean is a single-user Slack bot that represents **one person**. She bootstraps memory from Slack backfill + markdown imports, then gives on-demand decision feedback when `@mentioned` in a quiet channel with a thread link.
 
 Replies stay in the quiet channel only (never the original thread) while you fine-tune.
 
@@ -10,6 +10,7 @@ Replies stay in the quiet channel only (never the original thread) while you fin
 2. **Backfill** the owner's Slack messages (user token) and extract opinions with Claude.
 3. **Decide on demand**: in the quiet channel, `@bot https://…slack.com/archives/…/p…` → bot reads that thread and posts a take in the quiet channel.
 4. **Capture feedback**: reply in that quiet-channel decision thread and `@mention` the bot → the correction is stored for a future learning session.
+5. **Hand work to Linear**: when an issue should be tracked, Jean posts `@linear ticket this issue under Go -> Context Graph` in the decision thread.
 
 Deferred: applying captured feedback to memory and daily digest.
 
@@ -54,6 +55,7 @@ Collect:
 - Signing secret
 - Your user id (`OWNER_USER_ID`)
 - Quiet channel id (`QUIET_CHANNEL_ID`)
+- Linear app Slack user id (`LINEAR_SLACK_USER_ID`; `U02A7BL99TQ` in the vseven workspace)
 
 ### 2. Local config
 
@@ -92,6 +94,16 @@ In the quiet channel:
 ```
 
 The bot replies in a thread under that mention with recommendation, rationale, open questions, and confidence. It never posts to the source thread.
+
+When Jean determines that the issue contains concrete follow-up work, she posts
+this fixed handoff in the same quiet-channel thread:
+
+```text
+@linear ticket this issue under Go -> Context Graph
+```
+
+Slack renders the mention from `LINEAR_SLACK_USER_ID`; the Linear app owns the
+resulting ticket creation.
 
 To record a correction without updating memory immediately, reply under that
 quiet-channel decision and mention the bot:
@@ -148,3 +160,4 @@ Tables:
 2. Start `pnpm bot`.
 3. In the quiet channel, mention the bot with a thread you can access.
 4. Confirm the reply appears only under your quiet-channel mention.
+5. Use a thread with concrete follow-up work and confirm Jean posts the Linear handoff in the same thread.
