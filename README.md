@@ -1,1 +1,136 @@
 # product-decider
+
+Single-user Slack bot that represents **one person**. It bootstraps memory from Slack backfill + markdown imports, then gives on-demand decision feedback when `@mentioned` in a quiet channel with a thread link.
+
+Replies stay in the quiet channel only (never the original thread) while you fine-tune.
+
+## What v1 does
+
+1. **Import memories** from markdown (principles, style, opinions).
+2. **Backfill** the owner's Slack messages (user token) and extract opinions with Claude.
+3. **Decide on demand**: in the quiet channel, `@bot https://…slack.com/archives/…/p…` → bot reads that thread and posts a take in the quiet channel.
+
+Deferred: learning loop (diff bot vs your real answer) and daily digest.
+
+## Stack
+
+- TypeScript + Slack Bolt (Socket Mode)
+- Anthropic Claude
+- SQLite (`better-sqlite3`) with FTS5 retrieval
+
+## Setup
+
+### 1. Slack app
+
+Create a Slack app with **Socket Mode** enabled.
+
+**Bot token scopes**
+
+- `app_mentions:read`
+- `chat:write`
+- `channels:history`
+- `groups:history`
+- `im:history`
+- `mpim:history`
+- `channels:read`
+- `groups:read`
+
+**User token scopes** (for backfill + reading threads the bot cannot see)
+
+- `search:read`
+- `channels:history`
+- `groups:history`
+- `im:history`
+- `mpim:history`
+
+Install the app to your workspace. Invite the bot to your quiet channel.
+
+Collect:
+
+- Bot token (`xoxb-…`)
+- User token (`xoxp-…`)
+- App-level token with `connections:write` (`xapp-…`)
+- Signing secret
+- Your user id (`OWNER_USER_ID`)
+- Quiet channel id (`QUIET_CHANNEL_ID`)
+
+### 2. Local config
+
+```bash
+pnpm install
+cp .env.example .env
+# fill in tokens / ids / ANTHROPIC_API_KEY
+```
+
+### 3. Bootstrap memory
+
+```bash
+# curated principles / style
+pnpm memory:import data/memories.example.md
+
+# Slack opinion backfill (uses user token + Claude)
+pnpm backfill
+# optional: pnpm backfill --days=30 --no-extract
+```
+
+Optional env:
+
+- `BACKFILL_DAYS` (default `90`)
+- `BACKFILL_CHANNEL_IDS` comma-separated allowlist
+
+### 4. Run the bot
+
+```bash
+pnpm bot
+```
+
+In the quiet channel:
+
+```text
+@Product Decider https://yourworkspace.slack.com/archives/C…/p…?thread_ts=…
+```
+
+The bot replies in a thread under that mention with recommendation, rationale, open questions, and confidence. It never posts to the source thread.
+
+## CLI
+
+| Command | Purpose |
+| --- | --- |
+| `pnpm memory:import <file.md>` | Import markdown memories |
+| `pnpm backfill` | Fetch owner Slack messages + extract memories |
+| `pnpm bot` | Start Socket Mode bot |
+| `pnpm typecheck` | TypeScript check |
+
+## Markdown memory format
+
+Headings set the kind; bullets become memories:
+
+```md
+# Product principles
+- Prefer shipping a thin vertical slice…
+
+# Style
+- Be direct and concise…
+
+# Opinions
+- Metrics without a decision owner are noise.
+```
+
+Supported headings: `principles`, `style`, `opinions`, `facts` (and singular forms).
+
+## Data
+
+SQLite path defaults to `./data/decider.db` (gitignored).
+
+Tables:
+
+- `memories` + `memories_fts`
+- `raw_messages` (Slack backfill)
+- `decision_runs` (every quiet-channel decision; `actual_response` reserved for the learning loop)
+
+## Smoke test
+
+1. Import the example markdown file.
+2. Start `pnpm bot`.
+3. In the quiet channel, mention the bot with a thread you can access.
+4. Confirm the reply appears only under your quiet-channel mention.
