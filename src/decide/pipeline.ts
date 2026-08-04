@@ -60,6 +60,10 @@ export async function runDecision(request: DecideRequest): Promise<DecideResult>
     confidence:
       typeof parsed.confidence === "number" ? parsed.confidence : 0.4,
     slackReply: parsed.slackReply?.trim() || "",
+    ticketThisIssue:
+      typeof parsed.ticketThisIssue === "boolean"
+        ? parsed.ticketThisIssue
+        : false,
   };
 
   const slackText = formatDecisionForSlack(decision);

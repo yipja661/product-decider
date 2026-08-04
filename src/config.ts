@@ -10,6 +10,7 @@ const envSchema = z.object({
   SLACK_SIGNING_SECRET: z.string().min(1).optional(),
   OWNER_USER_ID: z.string().min(1).optional(),
   QUIET_CHANNEL_ID: z.string().min(1).optional(),
+  LINEAR_SLACK_USER_ID: z.string().min(1).optional(),
   ANTHROPIC_API_KEY: z.string().min(1).optional(),
   ANTHROPIC_MODEL: z.string().default("claude-sonnet-4-20250514"),
   DATABASE_PATH: z.string().default("./data/decider.db"),
@@ -26,6 +27,7 @@ export type AppConfig = {
   slackSigningSecret?: string;
   ownerUserId?: string;
   quietChannelId?: string;
+  linearSlackUserId?: string;
   anthropicApiKey?: string;
   anthropicModel: string;
   databasePath: string;
@@ -40,6 +42,7 @@ export const config: AppConfig = {
   slackSigningSecret: parsed.SLACK_SIGNING_SECRET,
   ownerUserId: parsed.OWNER_USER_ID,
   quietChannelId: parsed.QUIET_CHANNEL_ID,
+  linearSlackUserId: parsed.LINEAR_SLACK_USER_ID,
   anthropicApiKey: parsed.ANTHROPIC_API_KEY,
   anthropicModel: parsed.ANTHROPIC_MODEL,
   databasePath: parsed.DATABASE_PATH,
