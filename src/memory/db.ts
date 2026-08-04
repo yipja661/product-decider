@@ -4,6 +4,7 @@ import path from "node:path";
 import { config } from "../config.js";
 import type {
   DecisionRun,
+  FeedbackEvent,
   Memory,
   MemoryKind,
   MemorySource,
@@ -82,6 +83,25 @@ function migrate(db: Database.Database): void {
       created_at TEXT NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS feedback_events (
+      id TEXT PRIMARY KEY,
+      decision_run_id TEXT NOT NULL REFERENCES decision_runs(id),
+      quiet_channel_id TEXT NOT NULL,
+      quiet_thread_ts TEXT NOT NULL,
+      slack_message_ts TEXT NOT NULL,
+      user_id TEXT NOT NULL,
+      message_text TEXT NOT NULL,
+      event_payload TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      UNIQUE (quiet_channel_id, slack_message_ts)
+    );
+
+    CREATE INDEX IF NOT EXISTS decision_runs_quiet_thread_idx
+      ON decision_runs (quiet_channel_id, quiet_message_ts, created_at DESC);
+
+    CREATE INDEX IF NOT EXISTS feedback_events_decision_run_idx
+      ON feedback_events (decision_run_id, created_at);
+
     CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(
       content,
       kind,
@@ -155,6 +175,38 @@ function mapMemory(row: Record<string, unknown>): Memory {
     confidence: Number(row.confidence),
     createdAt: String(row.created_at),
     updatedAt: String(row.updated_at),
+  };
+}
+
+function mapDecisionRun(row: Record<string, unknown>): DecisionRun {
+  return {
+    id: String(row.id),
+    quietChannelId: String(row.quiet_channel_id),
+    quietMessageTs: String(row.quiet_message_ts),
+    targetPermalink: String(row.target_permalink),
+    targetChannelId:
+      row.target_channel_id == null ? null : String(row.target_channel_id),
+    targetThreadTs:
+      row.target_thread_ts == null ? null : String(row.target_thread_ts),
+    promptSnapshot: String(row.prompt_snapshot),
+    modelOutput: String(row.model_output),
+    actualResponse:
+      row.actual_response == null ? null : String(row.actual_response),
+    createdAt: String(row.created_at),
+  };
+}
+
+function mapFeedbackEvent(row: Record<string, unknown>): FeedbackEvent {
+  return {
+    id: String(row.id),
+    decisionRunId: String(row.decision_run_id),
+    quietChannelId: String(row.quiet_channel_id),
+    quietThreadTs: String(row.quiet_thread_ts),
+    slackMessageTs: String(row.slack_message_ts),
+    userId: String(row.user_id),
+    messageText: String(row.message_text),
+    eventPayload: String(row.event_payload),
+    createdAt: String(row.created_at),
   };
 }
 
@@ -483,6 +535,65 @@ export function createDecisionRun(input: {
     actualResponse: null,
     createdAt,
   };
+}
+
+export function findDecisionRunForQuietThread(
+  quietChannelId: string,
+  quietThreadTs: string,
+): DecisionRun | null {
+  const row = getDb()
+    .prepare(
+      `SELECT * FROM decision_runs
+       WHERE quiet_channel_id = ? AND quiet_message_ts = ?
+       ORDER BY created_at DESC
+       LIMIT 1`,
+    )
+    .get(quietChannelId, quietThreadTs) as
+    | Record<string, unknown>
+    | undefined;
+
+  return row ? mapDecisionRun(row) : null;
+}
+
+export function createFeedbackEvent(input: {
+  decisionRunId: string;
+  quietChannelId: string;
+  quietThreadTs: string;
+  slackMessageTs: string;
+  userId: string;
+  messageText: string;
+  eventPayload: string;
+}): FeedbackEvent {
+  const db = getDb();
+  const id = newId("feedback");
+  const createdAt = nowIso();
+
+  db.prepare(
+    `INSERT INTO feedback_events (
+      id, decision_run_id, quiet_channel_id, quiet_thread_ts,
+      slack_message_ts, user_id, message_text, event_payload, created_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT (quiet_channel_id, slack_message_ts) DO NOTHING`,
+  ).run(
+    id,
+    input.decisionRunId,
+    input.quietChannelId,
+    input.quietThreadTs,
+    input.slackMessageTs,
+    input.userId,
+    input.messageText,
+    input.eventPayload,
+    createdAt,
+  );
+
+  const row = db
+    .prepare(
+      `SELECT * FROM feedback_events
+       WHERE quiet_channel_id = ? AND slack_message_ts = ?`,
+    )
+    .get(input.quietChannelId, input.slackMessageTs) as Record<string, unknown>;
+
+  return mapFeedbackEvent(row);
 }
 
 export function countMemories(): number {

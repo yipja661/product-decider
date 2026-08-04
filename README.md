@@ -9,8 +9,9 @@ Replies stay in the quiet channel only (never the original thread) while you fin
 1. **Import memories** from markdown (principles, style, opinions).
 2. **Backfill** the owner's Slack messages (user token) and extract opinions with Claude.
 3. **Decide on demand**: in the quiet channel, `@bot https://…slack.com/archives/…/p…` → bot reads that thread and posts a take in the quiet channel.
+4. **Capture feedback**: reply in that quiet-channel decision thread and `@mention` the bot → the correction is stored for a future learning session.
 
-Deferred: learning loop (diff bot vs your real answer) and daily digest.
+Deferred: applying captured feedback to memory and daily digest.
 
 ## Stack
 
@@ -92,6 +93,18 @@ In the quiet channel:
 
 The bot replies in a thread under that mention with recommendation, rationale, open questions, and confidence. It never posts to the source thread.
 
+To record a correction without updating memory immediately, reply under that
+quiet-channel decision and mention the bot:
+
+```text
+@Product Decider This missed the customer migration risk. I would not ship it yet.
+```
+
+The bot associates the reply with the decision run and stores the complete Slack
+event in `feedback_events`. A mention containing a Slack permalink starts a new
+decision instead, even when posted in an existing thread. Only feedback from
+`OWNER_USER_ID` is captured.
+
 ## CLI
 
 | Command | Purpose |
@@ -127,6 +140,7 @@ Tables:
 - `memories` + `memories_fts`
 - `raw_messages` (Slack backfill)
 - `decision_runs` (every quiet-channel decision; `actual_response` reserved for the learning loop)
+- `feedback_events` (owner corrections linked to a decision run; not applied to memory)
 
 ## Smoke test
 
