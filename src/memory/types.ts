@@ -36,3 +36,15 @@ export type DecisionRun = {
   actualResponse: string | null;
   createdAt: string;
 };
+
+export type FeedbackEvent = {
+  id: string;
+  decisionRunId: string;
+  quietChannelId: string;
+  quietThreadTs: string;
+  slackMessageTs: string;
+  userId: string;
+  messageText: string;
+  eventPayload: string;
+  createdAt: string;
+};
