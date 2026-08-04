@@ -21,6 +21,7 @@ export type RawMessage = {
   text: string;
   permalink: string | null;
   createdAt: string;
+  extractedAt: string | null;
 };
 
 export type DecisionRun = {

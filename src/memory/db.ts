@@ -48,8 +48,26 @@ function migrate(db: Database.Database): void {
       text TEXT NOT NULL,
       permalink TEXT,
       created_at TEXT NOT NULL,
+      extracted_at TEXT,
       UNIQUE (channel_id, ts)
     );
+  `);
+
+  // Grandfather rows only if Slack extraction already ran once (memories exist).
+  if (ensureColumn(db, "raw_messages", "extracted_at", "TEXT")) {
+    const slackMemories = db
+      .prepare(`SELECT COUNT(*) AS c FROM memories WHERE source = 'slack'`)
+      .get() as { c: number };
+    if (slackMemories.c > 0) {
+      db.prepare(
+        `UPDATE raw_messages
+         SET extracted_at = created_at
+         WHERE extracted_at IS NULL`,
+      ).run();
+    }
+  }
+
+  db.exec(`
 
     CREATE TABLE IF NOT EXISTS decision_runs (
       id TEXT PRIMARY KEY,
@@ -89,6 +107,34 @@ function migrate(db: Database.Database): void {
       VALUES (new.rowid, new.content, new.kind, coalesce(new.context, ''));
     END;
   `);
+}
+
+function ensureColumn(
+  db: Database.Database,
+  table: string,
+  column: string,
+  definition: string,
+): boolean {
+  const columns = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{
+    name: string;
+  }>;
+  if (columns.some((col) => col.name === column)) return false;
+  db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+  return true;
+}
+
+function mapRawMessage(row: Record<string, unknown>): RawMessage {
+  return {
+    id: String(row.id),
+    channelId: String(row.channel_id),
+    ts: String(row.ts),
+    threadTs: row.thread_ts == null ? null : String(row.thread_ts),
+    userId: String(row.user_id),
+    text: String(row.text),
+    permalink: row.permalink == null ? null : String(row.permalink),
+    createdAt: String(row.created_at),
+    extractedAt: row.extracted_at == null ? null : String(row.extracted_at),
+  };
 }
 
 function nowIso(): string {
@@ -222,6 +268,12 @@ export function searchMemories(query: string, limit = 12): Memory[] {
   return rows.map(mapMemory);
 }
 
+export type UpsertRawMessageResult = {
+  message: RawMessage;
+  isNew: boolean;
+  textChanged: boolean;
+};
+
 export function upsertRawMessage(input: {
   channelId: string;
   ts: string;
@@ -229,18 +281,40 @@ export function upsertRawMessage(input: {
   userId: string;
   text: string;
   permalink?: string | null;
-}): RawMessage {
+}): UpsertRawMessageResult {
   const db = getDb();
   const id = `${input.channelId}:${input.ts}`;
-  const createdAt = nowIso();
+  const existing = db
+    .prepare(`SELECT * FROM raw_messages WHERE channel_id = ? AND ts = ?`)
+    .get(input.channelId, input.ts) as Record<string, unknown> | undefined;
 
+  if (existing) {
+    const textChanged = String(existing.text) !== input.text;
+    db.prepare(
+      `UPDATE raw_messages
+       SET thread_ts = ?, text = ?, permalink = ?,
+           extracted_at = CASE WHEN ? THEN NULL ELSE extracted_at END
+       WHERE channel_id = ? AND ts = ?`,
+    ).run(
+      input.threadTs ?? null,
+      input.text,
+      input.permalink ?? null,
+      textChanged ? 1 : 0,
+      input.channelId,
+      input.ts,
+    );
+    const row = db.prepare(`SELECT * FROM raw_messages WHERE id = ?`).get(id) as Record<
+      string,
+      unknown
+    >;
+    return { message: mapRawMessage(row), isNew: false, textChanged };
+  }
+
+  const createdAt = nowIso();
   db.prepare(
-    `INSERT INTO raw_messages (id, channel_id, ts, thread_ts, user_id, text, permalink, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-     ON CONFLICT(channel_id, ts) DO UPDATE SET
-       thread_ts = excluded.thread_ts,
-       text = excluded.text,
-       permalink = excluded.permalink`,
+    `INSERT INTO raw_messages (
+      id, channel_id, ts, thread_ts, user_id, text, permalink, created_at, extracted_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
   ).run(
     id,
     input.channelId,
@@ -256,16 +330,7 @@ export function upsertRawMessage(input: {
     string,
     unknown
   >;
-  return {
-    id: String(row.id),
-    channelId: String(row.channel_id),
-    ts: String(row.ts),
-    threadTs: row.thread_ts == null ? null : String(row.thread_ts),
-    userId: String(row.user_id),
-    text: String(row.text),
-    permalink: row.permalink == null ? null : String(row.permalink),
-    createdAt: String(row.created_at),
-  };
+  return { message: mapRawMessage(row), isNew: true, textChanged: false };
 }
 
 export function listRawMessages(limit = 5000): RawMessage[] {
@@ -277,16 +342,102 @@ export function listRawMessages(limit = 5000): RawMessage[] {
     )
     .all(limit) as Record<string, unknown>[];
 
-  return rows.map((row) => ({
-    id: String(row.id),
-    channelId: String(row.channel_id),
-    ts: String(row.ts),
-    threadTs: row.thread_ts == null ? null : String(row.thread_ts),
-    userId: String(row.user_id),
-    text: String(row.text),
-    permalink: row.permalink == null ? null : String(row.permalink),
-    createdAt: String(row.created_at),
-  }));
+  return rows.map(mapRawMessage);
+}
+
+export function listUnextractedRawMessages(options?: {
+  oldestTs?: number;
+  channelIds?: string[];
+  limit?: number;
+}): RawMessage[] {
+  const limit = options?.limit ?? 5000;
+  const channelIds = options?.channelIds?.filter(Boolean) ?? [];
+  const params: unknown[] = [];
+  const clauses: string[] = ["extracted_at IS NULL"];
+
+  if (options?.oldestTs != null) {
+    clauses.push("CAST(ts AS REAL) >= ?");
+    params.push(options.oldestTs);
+  }
+
+  if (channelIds.length > 0) {
+    clauses.push(`channel_id IN (${channelIds.map(() => "?").join(", ")})`);
+    params.push(...channelIds);
+  }
+
+  params.push(limit);
+  const rows = getDb()
+    .prepare(
+      `SELECT * FROM raw_messages
+       WHERE ${clauses.join(" AND ")}
+       ORDER BY ts DESC
+       LIMIT ?`,
+    )
+    .all(...params) as Record<string, unknown>[];
+
+  return rows.map(mapRawMessage);
+}
+
+export function markRawMessagesExtracted(ids: string[]): void {
+  if (ids.length === 0) return;
+  const db = getDb();
+  const timestamp = nowIso();
+  const update = db.prepare(
+    `UPDATE raw_messages SET extracted_at = ? WHERE id = ?`,
+  );
+  const tx = db.transaction((messageIds: string[]) => {
+    for (const id of messageIds) {
+      update.run(timestamp, id);
+    }
+  });
+  tx(ids);
+}
+
+export type RawMessageWatermark = {
+  newestTs: string | null;
+  oldestTs: string | null;
+  count: number;
+};
+
+export function getRawMessageWatermark(channelIds?: string[]): RawMessageWatermark {
+  const ids = channelIds?.filter(Boolean) ?? [];
+  const db = getDb();
+
+  if (ids.length === 0) {
+    const row = db
+      .prepare(
+        `SELECT MAX(ts) AS newest_ts, MIN(ts) AS oldest_ts, COUNT(*) AS count
+         FROM raw_messages`,
+      )
+      .get() as {
+      newest_ts: string | null;
+      oldest_ts: string | null;
+      count: number;
+    };
+    return {
+      newestTs: row.newest_ts,
+      oldestTs: row.oldest_ts,
+      count: row.count,
+    };
+  }
+
+  const row = db
+    .prepare(
+      `SELECT MAX(ts) AS newest_ts, MIN(ts) AS oldest_ts, COUNT(*) AS count
+       FROM raw_messages
+       WHERE channel_id IN (${ids.map(() => "?").join(", ")})`,
+    )
+    .get(...ids) as {
+    newest_ts: string | null;
+    oldest_ts: string | null;
+    count: number;
+  };
+
+  return {
+    newestTs: row.newest_ts,
+    oldestTs: row.oldest_ts,
+    count: row.count,
+  };
 }
 
 export function createDecisionRun(input: {

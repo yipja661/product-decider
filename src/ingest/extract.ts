@@ -1,5 +1,5 @@
 import { completeJson } from "../llm/claude.js";
-import { upsertMemory } from "../memory/db.js";
+import { markRawMessagesExtracted, upsertMemory } from "../memory/db.js";
 import type { MemoryKind, RawMessage } from "../memory/types.js";
 
 type ExtractedMemory = {
@@ -13,9 +13,17 @@ export async function extractOpinionsFromMessages(
   batchSize = 25,
 ): Promise<number> {
   let created = 0;
+  const totalBatches = Math.max(1, Math.ceil(messages.length / batchSize));
 
   for (let i = 0; i < messages.length; i += batchSize) {
     const batch = messages.slice(i, i + batchSize);
+    const batchNumber = Math.floor(i / batchSize) + 1;
+    const messageEnd = Math.min(i + batch.length, messages.length);
+
+    console.log(
+      `Extracting batch ${batchNumber}/${totalBatches} (messages ${i + 1}–${messageEnd} of ${messages.length})…`,
+    );
+
     const payload = batch
       .map(
         (message, index) =>
@@ -33,6 +41,7 @@ Write each memory as a concise third-person or direct principle/opinion statemen
       maxTokens: 2500,
     });
 
+    let batchCreated = 0;
     for (const memory of parsed.memories ?? []) {
       if (!memory.content?.trim()) continue;
       const kind = normalizeKind(memory.kind);
@@ -44,7 +53,14 @@ Write each memory as a concise third-person or direct principle/opinion statemen
         confidence: clampConfidence(memory.confidence),
       });
       created += 1;
+      batchCreated += 1;
     }
+
+    // Mark the batch processed even if Claude returned no memories — avoid re-paying for empties.
+    markRawMessagesExtracted(batch.map((message) => message.id));
+    console.log(
+      `  batch ${batchNumber}/${totalBatches} done — ${batchCreated} memories (${created} total so far)`,
+    );
   }
 
   return created;
